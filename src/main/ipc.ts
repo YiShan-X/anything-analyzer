@@ -559,18 +559,40 @@ export function registerIpcHandlers(deps: {
   });
 
   ipcMain.handle("mcp-server:saveConfig", async (_event, config: MCPServerSettings) => {
+    // 必须在 save 前读老配置，否则 save 完了新旧一致，比不出差异。
+    const oldConfig = loadMCPServerConfig();
     saveMCPServerConfig(config);
 
     const { initMCPServer, stopMCPServer, isMCPServerRunning } = await import("./mcp/mcp-server");
-    if (config.enabled && !isMCPServerRunning()) {
+    const running = isMCPServerRunning();
+
+    // 端口 / 是否启用鉴权 / token 任一变更都需要让 server 重启才能生效，
+    // 否则内存里仍是启动时加载的旧值（典型症状：UI 显示已更新，MCP 端点仍 401）。
+    const needsRestart =
+      oldConfig.port !== config.port ||
+      oldConfig.authEnabled !== config.authEnabled ||
+      oldConfig.authToken !== config.authToken;
+
+    if (config.enabled && !running) {
+      // 关闭 → 打开
       await initMCPServer(
         { sessionManager, aiAnalyzer, windowManager, requestsRepo, jsHooksRepo, storageSnapshotsRepo, reportsRepo, interactionEventsRepo },
         config.port,
         config.authEnabled,
         config.authToken,
       );
-    } else if (!config.enabled && isMCPServerRunning()) {
+    } else if (!config.enabled && running) {
+      // 打开 → 关闭
       await stopMCPServer();
+    } else if (config.enabled && running && needsRestart) {
+      // 一直开着，但 port/authEnabled/authToken 改了 → 必须 stop+init 才能让新值生效
+      await stopMCPServer();
+      await initMCPServer(
+        { sessionManager, aiAnalyzer, windowManager, requestsRepo, jsHooksRepo, storageSnapshotsRepo, reportsRepo, interactionEventsRepo },
+        config.port,
+        config.authEnabled,
+        config.authToken,
+      );
     }
   });
 
